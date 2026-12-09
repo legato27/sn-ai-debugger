@@ -1,6 +1,6 @@
 # ServiceNow AI Debugger — User Guide
 
-2026-10-29 · Joseph · Version 0.5.0
+2026-12-10 · Joseph · Version 0.6.0
 
 > Independent open-source project. Not affiliated with, endorsed by, or supported by ServiceNow or Anthropic. "ServiceNow", "Now Assist" and "Claude" are trademarks of their owners.
 
@@ -14,7 +14,9 @@ What it reads, all through your own logged-in session:
 
 - **The run:** execution plan, execution tasks, agent messages, tool executions, and the Virtual Agent conversation transcript the run belongs to.
 - **The configuration:** agent, tool bindings, the script include, flow or action behind each tool, ACLs, and the roles of the user the agent runs as.
-- **The logs around the run:** Generative AI log, the run's own system log lines at every level, warnings and errors from the same minutes, outbound HTTP calls, flow executions, restricted caller access records, AI Guardian tables.
+- **The logs around the run:** Generative AI log (linked task-by-task through `sn_aia_gen_ai_m2m` where the release has it), the run's own system log lines at every level, warnings and errors from the same minutes, outbound HTTP calls, flow executions and flow logs, MCP tool calls, external-agent (A2A) executions, guardrail and quality metrics, NLU predictions, AI Control Tower evaluations, restricted caller access records, AI Guardian tables, and slow transactions in the same minutes.
+- **The conversation:** the Virtual Agent transcript, and the interaction behind it with the records it touched.
+- **The configuration, continued:** agent discoverability flags (`sn_aia_agent_config`) and run-as role configuration.
 - **The platform:** versions and active state of the AI store apps.
 
 Three guarantees hold for every trace:
@@ -58,6 +60,8 @@ To update, replace the folder's contents with the new version and click the relo
 ## Run a trace
 
 The fastest way in is to open the failing record in ServiceNow and click **Use this page**. Click the extension icon on a ServiceNow tab to open the panel; the header shows the instance once it is connected.
+
+The panel follows the active tab, and every instance keeps its own session: the trace, run logs, filters, Claude chat and any prepared stop script. Debug instance A in one tab and instance B in another, and switching tabs switches between their results without mixing them; record links and stop scripts always open against the instance they came from. On a tab that isn't an instance, the last session stays on screen with the trace buttons disabled. Sessions live as long as the panel: closing it clears them.
 
 There are four ways to start:
 
@@ -204,7 +208,7 @@ Safeguards built into every script:
 
 ## Brazil release support
 
-Version 0.5.0 reads the instance release and patch and checks the Brazil changes that most often break AI agents. The release shows on the **Traced** card.
+Version 0.6.0 reads the instance release and patch and checks the Brazil changes that most often break AI agents. The release shows on the **Traced** card.
 
 | Brazil change | What the extension checks | Rule |
 | --- | --- | --- |
@@ -437,9 +441,10 @@ To see what the panel is doing, right-click inside it, choose **Inspect**, and w
 
 ## Limits and safe use
 
-This is version 0.5.0. It has been tested against a mock instance and checked read-only against one live Australia patch 7 instance. Treat its findings as leads to confirm.
+This is version 0.6.0. It has been tested against a mock instance and checked read-only against one live Australia patch 7 instance. Treat its findings as leads to confirm.
 
-- **Table names.** These are documented by ServiceNow (Australia): `sn_aia_execution_plan`, `sn_aia_execution_task`, `sn_aia_message`, `sn_aia_agent`, `sn_aia_agent_tool_m2m`, `sn_aia_team_member`, `sn_aia_trigger_configuration`, `sys_generative_ai_config`, `sys_generative_ai_log`, `sys_gen_ai_usage_log`, `sys_one_extend_capability`. These are best guesses, checked on each trace and skipped if absent: `sn_aia_usecase`, `sn_aia_tool`, `sn_aia_tools_execution`, `sn_nowassist_skill_config`, `sys_cs_conversation` (and its message table, usually sys_cs_message), `sys_outbound_http_log`, `sys_flow_context`, `sys_restricted_caller_access`. The skill table is read from the Gen AI log's dictionary when it can be, so `sn_nowassist_skill_config` is only the fallback.
+- **Table names.** These are documented by ServiceNow (Australia): `sn_aia_execution_plan`, `sn_aia_execution_task`, `sn_aia_message`, `sn_aia_agent`, `sn_aia_agent_tool_m2m`, `sn_aia_team_member`, `sn_aia_trigger_configuration`, `sys_generative_ai_config`, `sys_generative_ai_log`, `sys_gen_ai_usage_log`, `sys_one_extend_capability`. These are best guesses, checked on each trace and skipped if absent: `sn_aia_usecase`, `sn_aia_tool`, `sn_aia_tools_execution`, `sn_nowassist_skill_config`, `sys_cs_conversation` (and its message table, usually sys_cs_message), `sys_outbound_http_log`, `sys_flow_context`, `sys_restricted_caller_access`. The skill table is read from the Gen AI log's dictionary when it can be, so `sn_nowassist_skill_config` is only the fallback. The deeper sources are documented table names, probed and skipped when the release or your access doesn't have them: `sn_aia_gen_ai_m2m`, `sn_mcp_execution_logs` (Zurich), `sys_generative_ai_metric`, `sn_aia_external_agent_exec_history`, `interaction` and `interaction_related_record`, `open_nlu_predict_log`, `sn_ai_observe_ai_session` / `sn_ai_observe_ai_trace` (Zurich), `sys_flow_log`, `sn_aia_agent_config`, `sys_agent_access_role_configuration`, `syslog_transaction`.
+- **Retention.** Some sources purge quickly: `sys_flow_log` after about 28 days, flow execution reporting after 2–6 weeks, `ecc_queue` after 7 days, `sys_cs_topic` after 12 hours. Tracing an old run warns when a source's window is already past its retention — an empty section then proves nothing.
 - **ACL check is role-only.** It does not evaluate ACL conditions or scripts.
 - **ACL lookup is by name.** It finds ACLs whose name contains the agent's sys_id or internal name; ACLs configured another way won't show.
 - **AI Guardian tables** are found by name (`guardrail`, `guardian`). If detections live elsewhere on your release, they won't appear.

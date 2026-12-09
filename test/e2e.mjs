@@ -9,10 +9,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const ext = path.resolve(here, '..');
 const shots = process.env.SHOTS || here;
 
-const mock = await startMock({ port: 8443, tls: { key: path.join(here, '.tls/key.pem'), cert: path.join(here, '.tls/cert.pem') } });
+const tlsDir = process.env.TLS_DIR || path.join(here, '.tls');
+const mock = await startMock({ port: 8443, tls: { key: path.join(tlsDir, 'key.pem'), cert: path.join(tlsDir, 'cert.pem') } });
 const ctx = await chromium.launchPersistentContext('', {
   headless: true, channel: 'chromium',
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--host-resolver-rules=MAP mock.service-now.com 127.0.0.1:8443', '--ignore-certificate-errors', '--no-proxy-server', '--headless=new'],
+  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--host-resolver-rules=MAP mock.service-now.com 127.0.0.1:8443, MAP mock2.service-now.com 127.0.0.1:8443', '--ignore-certificate-errors', '--no-proxy-server', '--headless=new'],
   viewport: { width: 420, height: 1400 },
 });
 let sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker', { timeout: 15000 });
@@ -88,7 +89,39 @@ await scriptsPage.waitForFunction(() => document.querySelector('textarea[name=sc
 const filled = await scriptsPage.$eval('textarea[name=script]', t => t.value);
 const actionsResult = { filled: filled.includes('var DRY_RUN = true;') && filled.includes('EXPECTED_INSTANCE = "mock"') && filled.includes(IDS.plan), posts: mock.scriptPosts.length, progress: await panel.textContent('#progress') };
 
-console.log(JSON.stringify({ extId, instance, timelineCount, rootCause: rc, findings, progress, agentRootCause: rc2, recent,
+// Per-instance sessions: a second panel with no pinned tabId follows the active tab. Tracing on
+// instance A (mock), switching to instance B (mock2, same mock server under another host) must show
+// an empty session for B, and switching back must restore A's trace untouched.
+const snB = await ctx.newPage();
+await snB.goto(`https://mock2.service-now.com/now/nav/ui/classic/params/target/sn_aia_execution_plan.do%3Fsys_id%3D${IDS.plan}`);
+const panel2 = await ctx.newPage();
+panel2.on('pageerror', e => errors.push(String(e)));
+panel2.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+await panel2.goto(`chrome-extension://${extId}/sidepanel.html`);
+await sn.bringToFront();
+await panel2.waitForFunction(() => !document.getElementById('btnTrace').disabled, null, { timeout: 10000 });
+await panel2.fill('#q', IDS.plan);
+await panel2.click('#btnTrace');
+await panel2.waitForSelector('.root-cause', { timeout: 30000 });
+const sessionA = await panel2.textContent('#instance');
+await snB.bringToFront();
+await panel2.waitForFunction(() => !document.querySelector('.root-cause') && document.getElementById('instance').textContent.includes('mock2.service-now.com'), null, { timeout: 10000 });
+const sessionBEmpty = { instance: await panel2.textContent('#instance'), out: await panel2.$eval('#out', e => e.innerHTML) };
+await panel2.fill('#q', IDS.plan);
+await panel2.click('#btnTrace');
+await panel2.waitForSelector('.root-cause', { timeout: 30000 });
+const sessionB = await panel2.textContent('#instance');
+await sn.bringToFront();
+await panel2.waitForFunction(() => document.querySelector('.root-cause') && document.getElementById('instance').textContent.includes('mock.service-now.com'), null, { timeout: 10000 });
+const sessionABack = { instance: await panel2.textContent('#instance'), rootCause: await panel2.textContent('.root-cause .rc-title') };
+const tabSessions = {
+  aTraced: /mock\.service-now\.com/.test(sessionA) && !/mock2/.test(sessionA),
+  bStartedEmpty: sessionBEmpty.out === '' && /mock2/.test(sessionBEmpty.instance),
+  bTraced: /mock2\.service-now\.com/.test(sessionB),
+  aRestored: /mock\.service-now\.com/.test(sessionABack.instance) && !/mock2/.test(sessionABack.instance) && Boolean(sessionABack.rootCause),
+};
+
+console.log(JSON.stringify({ extId, instance, timelineCount, rootCause: rc, findings, progress, agentRootCause: rc2, recent, tabSessions,
   claude: { consentShown: /Send this trace to Claude/.test(consent), answer: answer.slice(0, 90), followup, meta, requests: mock.claudeLog.length, turnsInLastRequest: sent?.body.messages.length, browserHeader: sent?.headers['anthropic-dangerous-direct-browser-access'] },
   actions: actionsResult, errors }, null, 1));
 await ctx.close(); mock.server.close();

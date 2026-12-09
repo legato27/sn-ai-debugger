@@ -1,6 +1,35 @@
 # Changelog
 
-## Unreleased (skill debugging quick wins)
+## 0.6.0 — 2026-12-10
+
+### Deeper sources
+
+Thirteen new tables from a documentation deep-dive, all probed at run time and skipped when the release or your access doesn't have them:
+
+- **Exact task ↔ LLM-call linkage.** `sn_aia_gen_ai_m2m` joins each execution task to its Gen AI log metadata, so the plan's LLM calls are linked precisely instead of by time window (used when the log carries no plan reference).
+- **MCP tool calls.** `sn_mcp_execution_logs` (Zurich MCP Client) rows appear in the evidence and on the timeline; a failing call raises **MCP-ERR**.
+- **Guardrail and quality metrics.** `sys_generative_ai_metric` rows are collected; a triggered guardrail metric (prompt injection, offensiveness, sensitive topic…) raises **GUARD-METRIC** — this is where guardrail results land even when the user only sees a generic refusal.
+- **External agent (A2A) handoffs.** `sn_aia_external_agent_exec_history`, linked to the plan where possible; a failed handoff raises **A2A-ERR**.
+- **NLU routing.** `open_nlu_predict_log` predictions with confidence scores; a weak or missing match on a conversation trace raises **NLU-LOWCONF**.
+- **Flow logs.** `sys_flow_log` lines correlated to the run's flow contexts; step-level errors raise **FLOWLOG-ERR** and appear on the timeline.
+- **Agent discoverability.** `sn_aia_agent_config` flags and `sys_agent_access_role_configuration` per agent; a switched-off surface flag raises **AGENT-HIDDEN**.
+- **Interactions.** The `interaction` behind a conversation and the records it touched (`interaction_related_record`).
+- **AI Control Tower.** `sn_ai_observe_ai_session` / `sn_ai_observe_ai_trace` evaluations (cost, tokens, quality and safety scores) shown as evidence.
+- **Slow transactions.** `syslog_transaction` rows over 10 s in the run's minutes raise the informational **TXN-SLOW** — instance-wide slowness makes runs look stuck.
+- **Retention awareness.** Tracing a run older than a source's documented retention (sys_flow_log ~28 days, flow reporting 2–6 weeks) adds a warning instead of implying the run produced nothing.
+- **Native kill switch.** The runaway-trigger fix now also recommends `sn_aia.kill_switch.mode = enforce` when it isn't set.
+- **Findings are redacted before they leave the browser.** Rule findings quote log lines, replies and utterances, but the Claude payload and the JSON export redacted only the evidence, not the findings (the Markdown report already did). Both now pass the findings through the same PII masking.
+- 60 rules total; 77 Node tests.
+
+### Per-instance sessions
+
+- **Each instance keeps its own session.** The panel keeps a separate session per instance (tab host): trace results, run logs, filters, the Claude chat and any prepared stop script. Switching browser tabs switches the session, so debugging instance A in one tab and instance B in another never mixes their content; switching back restores everything as it was. On tabs that aren't an instance (claude.ai, a record you just opened on the same host, chrome pages) the current session stays on screen with the trace buttons disabled.
+- **Links and scripts stay on their instance.** Record links, "Open in System Log" and Scripts - Background now always open against the instance the trace ran on, not whatever tab happens to be active — before, tracing on instance A and switching to a tab on instance B sent them to B.
+- **Background traces land in their own session.** A trace (or Claude answer) that finishes while its tab is in the background updates its own session quietly instead of overwriting what's on screen.
+- The panel also pins to its own browser window (`currentWindow` instead of `lastFocusedWindow`), so two windows debugging two instances no longer steal each other's active tab.
+- End-to-end test: a second mock instance host (`mock2.service-now.com`) and a panel that follows the active tab prove trace A → switch to B (empty session) → trace B → switch back (A restored). The mock TLS directory can be overridden with `TLS_DIR`.
+
+### Skill debugging quick wins
 
 - **Recent failures** replaces Recent runs: failed or stuck execution plans plus failed or user-rejected Gen AI log calls (skills included) from the last 7 days, newest first, each with its reason. With nothing failed, it lists the latest runs.
 - **Evidence links**: every finding and the root cause show chips that open the records they were raised from; the Markdown report lists the root cause's records.

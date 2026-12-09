@@ -12,9 +12,11 @@ A Chrome side panel that finds out why a ServiceNow AI Agent run, agentic workfl
 - **Starts from anything.** A plan, task, tool execution, agent, workflow, tool, skill, prompt, Gen AI log entry, Virtual Agent conversation, a record URL, a name, or the record open in the current tab.
 - **Shows what Otto did on a record.** On an incident, HR case or evidence record (workspace sub-records included), it lists every skill call made on it, such as Summarize and Refine, the nested calls a wrapper skill makes, and the agent runs about it.
 - **Finds the failures for you.** **Recent failures** lists failed or stuck agent runs and failed or user-rejected skill calls from the last 7 days, each with its reason, including runs the platform terminated for Security Violation or Execution Failed. Repeats are merged with a count.
-- **Ranks root causes.** 53 rules (tool input casing mismatches, empty tool results, ACL role gaps, broken script includes, supervised tools on unattended runs, LLM errors, unfilled prompt variables, answers cut off at the token limit, skill replies that ask for missing input instead of answering, stuck plans, overlapping agent descriptions, re-ask loops and more). A failed plan is treated as a symptom: the rule closest to the cause wins. Every finding links to the records it was raised from.
+- **Ranks root causes.** 60 rules (tool input casing mismatches, empty tool results, ACL role gaps, broken script includes, supervised tools on unattended runs, LLM errors, unfilled prompt variables, answers cut off at the token limit, skill replies that ask for missing input instead of answering, stuck plans, overlapping agent descriptions, re-ask loops and more). A failed plan is treated as a symptom: the rule closest to the cause wins. Every finding links to the records it was raised from.
 - **Gets the run's logs out fast.** A **Run logs** card lists every log line from the run at every level (error, warning, info, debug), oldest first, with level filters, a text filter, **Copy** for a ticket, and **Open in System Log** to continue in the platform list with the same filter.
 - **Easy to move around.** A jump bar in the header goes straight to the root cause, findings, timeline, logs or evidence. Right-click a ServiceNow page, a link or a selected sys_id to trace it, or press Alt+Shift+U. Flow executions open in Flow Designer's execution view.
+- **One session per instance.** Each instance (tab host) keeps its own trace, logs, filters and Claude chat; switching tabs switches sessions, and record links and stop scripts always target the instance the trace ran on.
+- **Reads the deeper AI tables too.** The exact LLM call behind each task (`sn_aia_gen_ai_m2m`), MCP tool calls and their errors (`sn_mcp_execution_logs`), guardrail trigger results and quality metrics (`sys_generative_ai_metric`), external-agent A2A handoffs, NLU intent predictions with confidence scores, AI Control Tower evaluations, flow logs, agent discoverability flags, interactions and slow transactions — each probed at run time and skipped when the release doesn't have it.
 - **Separates the run from the noise.** Logs are matched by time, and a busy instance logs hundreds of errors a minute. Only lines that name a record of the run or come from its users' sessions count; the rest are grouped in a collapsed **Background** card.
 - **Release-aware (Brazil ready).** Reads the instance release and patch, checks the deny-by-default ACLs Brazil introduced for agents, workflows, skills, flows and flow actions, and spots runaway triggers and Kill Switch disables.
 - **Shows the conversation as the user lived it.** One timeline merges the Virtual Agent transcript, agent messages, tasks, tool calls, LLM calls and errors.
@@ -74,12 +76,12 @@ See [SECURITY.md](SECURITY.md) for details and how to report a problem.
 
 ## Status
 
-Version 0.5.0. Tested against a mock ServiceNow instance, a mock Messages API and an in-memory Glide runtime (74 Node tests plus a Chromium end-to-end run). Checked read-only against one live instance (Australia patch 7): the table names the extension probes at run time all exist there (see [Architecture](docs/ARCHITECTURE.md#table-names)). Other releases may differ; issues and pull requests with real-instance findings are welcome.
+Version 0.6.0. Tested against a mock ServiceNow instance, a mock Messages API and an in-memory Glide runtime (77 Node tests plus a Chromium end-to-end run). Checked read-only against one live instance (Australia patch 7): the table names the extension probes at run time all exist there (see [Architecture](docs/ARCHITECTURE.md#table-names)). Other releases may differ; issues and pull requests with real-instance findings are welcome.
 
 ## Development
 
 ```bash
-npm test          # 74 Node tests: collectors, rules, skills, logs, redaction, timeline, Claude client, stop scripts, manifest
+npm test          # 77 Node tests: collectors, rules, skills, logs, redaction, timeline, Claude client, stop scripts, manifest
 ```
 
 End-to-end test (loads the extension in Chromium against a local mock instance; needs Playwright):
@@ -87,7 +89,7 @@ End-to-end test (loads the extension in Chromium against a local mock instance; 
 ```bash
 mkdir -p test/.tls && openssl req -x509 -newkey rsa:2048 -nodes \
   -keyout test/.tls/key.pem -out test/.tls/cert.pem -days 2 \
-  -subj "/CN=mock.service-now.com" -addext "subjectAltName=DNS:mock.service-now.com"
+  -subj "/CN=mock.service-now.com" -addext "subjectAltName=DNS:mock.service-now.com,DNS:mock2.service-now.com"
 node test/e2e.mjs
 ```
 

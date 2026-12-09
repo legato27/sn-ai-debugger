@@ -1,7 +1,7 @@
 import { makeTabClient } from './lib/sn-client.js';
 import { Collector, parseSnUrl } from './lib/collectors.js';
 import { runRules, SEVERITY } from './lib/rules.js';
-import { redactEvidence, redactText } from './lib/redact.js';
+import { redactEvidence, redactRca, redactText } from './lib/redact.js';
 import { runLogs, filterLogs, countByGroup, logsAsText, levelName, LOG_GROUPS, GROUP_LABEL, recordUrl, logListUrl } from './lib/logs.js';
 import { toMarkdown, evidenceTable } from './lib/report.js';
 import { DEFAULT_SETTINGS, KIND_LABEL } from './lib/config.js';
@@ -14,13 +14,45 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const SN_HOST = /\.(service-now\.com|servicenowservices\.com)$/i;
 
 let settings = { ...DEFAULT_SETTINGS, ...CLAUDE_DEFAULTS };
-let claude = null;        // ClaudeSession for the current trace
 let tab = null;
-let last = null;          // { ev, rca }
-let sevFilter = new Set(SEVERITY);
-let logGroups = new Set(LOG_GROUPS);   // Run logs level pills
-let logQuery = '';                     // Run logs text filter
-let busy = false;
+
+// ---------------- per-instance sessions ----------------
+
+// Each instance (tab host) keeps its own session: trace, run logs, filters, Claude chat and pending
+// action. Switching browser tabs switches the session, so debugging instance A in one tab and
+// instance B in another never mixes their content. A trace that finishes while its tab is in the
+// background lands in its own session, not the one on screen.
+const sessions = new Map();   // host -> session state
+const newSession = () => ({
+  last: null,                 // { ev, rca, logs }
+  claude: null,               // ClaudeSession for this session's trace
+  claudeState: { phase: 'idle', error: '', consent: false, streaming: '', pendingQ: '' },
+  sevFilter: new Set(SEVERITY),
+  logGroups: new Set(LOG_GROUPS),  // Run logs level pills
+  logQuery: '',                    // Run logs text filter
+  actionView: null,                // { action, script }
+  busy: false,
+  origin: '',                 // https origin the trace ran against; record links use this, not the active tab
+  query: '',                  // search box text
+  progress: '',
+});
+let S = newSession();         // the session shown in the panel
+let sKey = '';                // its host ('' = none yet)
+
+// Swap the panel to another instance's session and re-render what it had on screen.
+function switchSession(host) {
+  if (host === sKey) return;
+  S.query = $('q').value;
+  if (sKey) sessions.set(sKey, S);
+  sKey = host;
+  S = (host && sessions.get(host)) || newSession();
+  if (host) sessions.set(host, S);
+  $('q').value = S.query;
+  $('progress').textContent = S.progress;
+  if (S.last) render(S.last.ev, S.last.rca);
+  else { $('out').innerHTML = ''; renderJump(); }
+  $('btnCopy').disabled = $('btnJson').disabled = !S.last;
+}
 
 // ---------------- settings ----------------
 
@@ -41,8 +73,8 @@ function saveSettings() {
     actionsEnabled: $('setActions').checked,
     claudeKey: $('setKey').value.trim(), claudeModel: $('setModel').value, claudeBodies: $('setClaudeBodies').checked, claudeConfirmed: !$('setAsk').checked,
   };
-  if (claude) claude.settings = settings;
-  if (last) { renderClaude(); renderActions(); }
+  for (const s of new Set([S, ...sessions.values()])) if (s.claude) s.claude.settings = settings;
+  if (S.last) { renderClaude(); renderActions(); }
   chrome.storage.local.set({ settings }).catch(() => {});
 }
 const clampNum = (x, lo, hi, dflt) => { const n = Number(x); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt; };
@@ -52,7 +84,7 @@ const clampNum = (x, lo, hi, dflt) => { const n = Number(x); return Number.isFin
 async function currentTab() {
   const forced = new URLSearchParams(location.search).get('tabId');
   if (forced) { try { return await chrome.tabs.get(Number(forced)); } catch (e) {} }
-  const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
   return t || null;
 }
 
@@ -66,41 +98,48 @@ async function refreshTab() {
     try { granted = await chrome.permissions.contains({ origins: [`https://${host}/*`] }); } catch (e) {}
     $('perm').classList.toggle('hidden', granted);
   } else $('perm').classList.add('hidden');
-  $('instance').textContent = granted ? host : 'Open a ServiceNow tab to start';
-  for (const b of ['btnTrace', 'btnPage', 'btnRecent']) $(b).disabled = !granted || busy;
+  // Only an instance tab switches the session; on other tabs the current one stays on screen,
+  // with the trace buttons disabled, so following a record link does not blank the panel.
+  if (granted) switchSession(host);
+  if (S.last) renderInstance(S.last.ev);
+  else $('instance').textContent = granted ? host : 'Open a ServiceNow tab to start';
+  for (const b of ['btnTrace', 'btnPage', 'btnRecent']) $(b).disabled = !granted || S.busy;
   return granted;
 }
 
 // ---------------- actions ----------------
 
-function progress(msg) { $('progress').textContent = msg; }
+function progress(msg) { S.progress = msg; $('progress').textContent = msg; }
 
 async function run(fn) {
-  if (busy) return;
-  if (!(await refreshTab())) return;
-  busy = true; await refreshTab();
-  $('out').innerHTML = ''; renderJump();
+  if (S.busy || !(await refreshTab()) || S.busy) return;
+  // Results belong to the session and tab the trace started on, even if the user switches
+  // tabs while it runs; the screen is only touched while that session is the one shown.
+  const sess = S, runTab = tab;
+  const prog = m => { sess.progress = m; if (sess === S) $('progress').textContent = m; };
+  sess.busy = true; await refreshTab();
+  if (sess === S) { $('out').innerHTML = ''; renderJump(); }
   const t0 = performance.now();
   try {
-    const client = makeTabClient(tab.id);
-    const col = new Collector(client, settings, m => progress(m));
-    progress('Collecting evidence…');
+    const client = makeTabClient(runTab.id);
+    const col = new Collector(client, settings, prog);
+    prog('Collecting evidence…');
     const ev = await fn(col);
     const rca = runRules(ev, { stuckMinutes: settings.stuckMinutes });
-    last = { ev, rca, logs: runLogs(ev.norm) };
-    logQuery = '';
-    claude?.stop(); claude = null; actionView = null;
-    claudeState = { phase: 'idle', error: '', consent: false, streaming: '', pendingQ: '' };
-    render(ev, rca);
-    progress(`Done in ${((performance.now() - t0) / 1000).toFixed(1)} s · ${ev.meta.apiCalls ?? client.calls} read-only calls`);
-    renderInstance(ev);
+    sess.last = { ev, rca, logs: runLogs(ev.norm) };
+    sess.origin = new URL(runTab.url).origin;
+    sess.logQuery = '';
+    sess.claude?.stop(); sess.claude = null; sess.actionView = null;
+    sess.claudeState = { phase: 'idle', error: '', consent: false, streaming: '', pendingQ: '' };
+    if (sess === S) { render(ev, rca); renderInstance(ev); }
+    prog(`Done in ${((performance.now() - t0) / 1000).toFixed(1)} s · ${ev.meta.apiCalls ?? client.calls} read-only calls`);
   } catch (e) {
-    progress('');
-    $('out').innerHTML = `<section class="card warn">Trace failed: ${esc(e?.message || e)}</section>`;
+    prog('');
+    if (sess === S) $('out').innerHTML = `<section class="card warn">Trace failed: ${esc(e?.message || e)}</section>`;
     console.error(e);
   } finally {
-    busy = false; await refreshTab();
-    $('btnCopy').disabled = $('btnJson').disabled = !last;
+    sess.busy = false;
+    if (sess === S) { await refreshTab(); $('btnCopy').disabled = $('btnJson').disabled = !S.last; }
   }
 }
 
@@ -158,7 +197,7 @@ function render(ev, rca) {
   if (ev.root || rca.findings.length) {
     const counts = Object.fromEntries(SEVERITY.map(s => [s, rca.findings.filter(f => f.severity === s).length]));
     out.push(`<section class="card" id="sec-findings" data-jump="Findings ${rca.findings.length}"><h2>Findings (${rca.findings.length})</h2>
-      <div class="filters">${SEVERITY.filter(s => counts[s]).map(s => `<button data-sev="${s}" class="${sevFilter.has(s) ? 'on' : ''}">${s} ${counts[s]}</button>`).join('')}</div>
+      <div class="filters">${SEVERITY.filter(s => counts[s]).map(s => `<button data-sev="${s}" class="${S.sevFilter.has(s) ? 'on' : ''}">${s} ${counts[s]}</button>`).join('')}</div>
       <div id="findings">${findingsHtml(rca.findings)}</div></section>`);
   }
 
@@ -234,18 +273,18 @@ function runLogsCard(ev) {
   const c = countByGroup(lines);
   return `<section class="card logs" id="sec-logs" data-jump="Logs ${lines.length}"><h2>Run logs (${lines.length})</h2>
     <div class="hint">Every level, from lines that name a record of this run or come from its users' sessions, oldest first.</div>
-    ${lines.length ? `<div class="filters" id="logPills">${LOG_GROUPS.filter(g => c[g]).map(g => `<button data-lg="${g}" class="lg-${g}${logGroups.has(g) ? ' on' : ''}">${GROUP_LABEL[g]} ${c[g]}</button>`).join('')}</div>
-    <input type="search" id="logFilter" placeholder="Filter by text, source or user" value="${esc(logQuery)}" autocomplete="off" spellcheck="false">`
+    ${lines.length ? `<div class="filters" id="logPills">${LOG_GROUPS.filter(g => c[g]).map(g => `<button data-lg="${g}" class="lg-${g}${S.logGroups.has(g) ? ' on' : ''}">${GROUP_LABEL[g]} ${c[g]}</button>`).join('')}</div>
+    <input type="search" id="logFilter" placeholder="Filter by text, source or user" value="${esc(S.logQuery)}" autocomplete="off" spellcheck="false">`
     : '<div class="hint">No log line in the window came from this run. The System Log list shows the same filter, in case lines arrived after the trace.</div>'}
     <div class="row buttons log-actions">${lines.length ? '<button id="logCopy"></button>' : ''}<button id="logOpen" title="Open the System Log list with this filter, all levels, oldest first">Open in System Log ↗</button></div>
     <div id="logRows"></div></section>`;
 }
 
-function shownLogs() { return last ? filterLogs(last.logs, { groups: logGroups, text: logQuery }) : []; }
+function shownLogs() { return S.last ? filterLogs(S.last.logs, { groups: S.logGroups, text: S.logQuery }) : []; }
 
 function renderLogRows() {
   const box = $('logRows');
-  if (!box || !last) return;
+  if (!box || !S.last) return;
   const shown = shownLogs();
   const why = { record: ['run record', 'Names a record of this run'], user: ['run user', "Written in a session of one of the run's users"] };
   box.innerHTML = shown.slice(0, 300).map(l => {
@@ -258,9 +297,9 @@ function renderLogRows() {
       ${text.length > 400 ? `<details><summary class="tl-c">${esc(text.slice(0, 400))}…</summary><div class="tl-c">${esc(text)}</div></details>` : `<div class="tl-c">${esc(text)}</div>`}</div>`;
   }).join('')
     + (shown.length > 300 ? `<div class="hint">Showing 300 of ${shown.length}. Copy takes all ${shown.length}.</div>` : '')
-    + (last.logs.length && !shown.length ? '<div class="hint">No line matches the filter.</div>' : '');
+    + (S.last.logs.length && !shown.length ? '<div class="hint">No line matches the filter.</div>' : '');
   const copy = $('logCopy');
-  if (copy) { copy.textContent = shown.length === last.logs.length ? `Copy ${shown.length} lines` : `Copy ${shown.length} shown`; copy.disabled = !shown.length; }
+  if (copy) { copy.textContent = shown.length === S.last.logs.length ? `Copy ${shown.length} lines` : `Copy ${shown.length} shown`; copy.disabled = !shown.length; }
 }
 
 async function copyLogs() {
@@ -272,16 +311,16 @@ async function copyLogs() {
 }
 
 function openLogList() {
-  const url = logListUrl(new URL(tab.url).origin, last?.ev.meta?.runLogQuery);
+  const url = logListUrl(S.origin, S.last?.ev.meta?.runLogQuery);
   if (url) chrome.tabs.create({ url });
 }
 
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-lg], #logCopy, #logOpen');
-  if (!t || !last) return;
+  if (!t || !S.last) return;
   if (t.dataset.lg) {
     const g = t.dataset.lg;
-    logGroups.has(g) ? logGroups.delete(g) : logGroups.add(g);
+    S.logGroups.has(g) ? S.logGroups.delete(g) : S.logGroups.add(g);
     t.classList.toggle('on');
     renderLogRows();
   } else if (t.id === 'logCopy') copyLogs();
@@ -289,7 +328,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('input', e => {
   if (e.target?.id !== 'logFilter') return;
-  logQuery = e.target.value;
+  S.logQuery = e.target.value;
   renderLogRows();
 });
 
@@ -329,21 +368,20 @@ document.addEventListener('click', e => {
 
 // ---------------- stop actions (opt-in) ----------------
 
-let actionView = null;   // { action, script }
 
 function renderActions() {
   const card = $('actionsCard');
-  if (!card || !last) return;
-  const acts = settings.actionsEnabled ? availableActions(last.ev, { stuckMinutes: settings.stuckMinutes }) : [];
+  if (!card || !S.last) return;
+  const acts = settings.actionsEnabled ? availableActions(S.last.ev, { stuckMinutes: settings.stuckMinutes }) : [];
   card.classList.toggle('hidden', !acts.length);
   if (!acts.length) return;
   const parts = ['<h2>Stop AI Agent processing</h2>',
     '<div class="hint">These change the instance. The extension does not run them: it opens Scripts - Background with the script filled in, in dry-run mode. Read the output, then set DRY_RUN = false and run again.</div>',
     `<div class="row buttons" style="margin-top:8px">${acts.map(a => `<button data-act="${esc(a.id)}" ${a.open ? '' : 'title="Nothing open to stop"'}>${esc(a.label)}</button>`).join('')}</div>`];
-  if (actionView) {
-    parts.push(`<div class="consent"><b>${esc(actionView.action.label)}</b><div class="fd">${esc(actionView.action.detail)}</div>
-      ${actionView.action.open ? '' : '<div class="warn">The run does not look open any more; the script will skip records already in a final state.</div>'}
-      <details open><summary class="hint">Script (${actionView.script.split('\n').length} lines)</summary><pre>${esc(actionView.script)}</pre></details>
+  if (S.actionView) {
+    parts.push(`<div class="consent"><b>${esc(S.actionView.action.label)}</b><div class="fd">${esc(S.actionView.action.detail)}</div>
+      ${S.actionView.action.open ? '' : '<div class="warn">The run does not look open any more; the script will skip records already in a final state.</div>'}
+      <details open><summary class="hint">Script (${S.actionView.script.split('\n').length} lines)</summary><pre>${esc(S.actionView.script)}</pre></details>
       <div class="row buttons"><button class="primary" id="actOpen">Open in Scripts - Background</button><button id="actCopy">Copy script</button><button id="actClose">Close</button></div>
       <div class="hint">Supported alternatives: Cancel on the agentic workflow card, Deactivate in AI Agent Studio, or the AI Control Tower kill switch.</div></div>`);
   }
@@ -352,7 +390,8 @@ function renderActions() {
 
 async function openScriptsBackground(script) {
   try { await navigator.clipboard.writeText(script); } catch (e) {}
-  const origin = new URL(tab.url).origin;
+  // The script targets the instance the trace came from, not whatever tab is active now.
+  const origin = S.origin;
   const t = await chrome.tabs.create({ url: `${origin}/sys.scripts.do`, active: true });
   const ready = new Promise(resolve => {
     const done = (id, info) => { if (id === t.id && info.status === 'complete') { chrome.tabs.onUpdated.removeListener(done); resolve(); } };
@@ -371,40 +410,39 @@ async function openScriptsBackground(script) {
 
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-act], #actOpen, #actCopy, #actClose');
-  if (!t || !last) return;
+  if (!t || !S.last) return;
   if (t.dataset.act) {
-    const a = availableActions(last.ev, { stuckMinutes: settings.stuckMinutes }).find(x => x.id === t.dataset.act);
-    actionView = a ? { action: a, script: a.script() } : null;
+    const a = availableActions(S.last.ev, { stuckMinutes: settings.stuckMinutes }).find(x => x.id === t.dataset.act);
+    S.actionView = a ? { action: a, script: a.script() } : null;
     renderActions();
-  } else if (t.id === 'actOpen' && actionView) openScriptsBackground(actionView.script);
-  else if (t.id === 'actCopy' && actionView) navigator.clipboard.writeText(actionView.script).then(() => progress('Script copied.'));
-  else if (t.id === 'actClose') { actionView = null; renderActions(); }
+  } else if (t.id === 'actOpen' && S.actionView) openScriptsBackground(S.actionView.script);
+  else if (t.id === 'actCopy' && S.actionView) navigator.clipboard.writeText(S.actionView.script).then(() => progress('Script copied.'));
+  else if (t.id === 'actClose') { S.actionView = null; renderActions(); }
 });
 
 // ---------------- Claude ----------------
 
-let claudeState = { phase: 'idle', error: '', consent: false, streaming: '', pendingQ: '' };
 
 function renderClaude() {
   const card = $('claudeCard');
-  if (!card || !last) return;
+  if (!card || !S.last) return;
   const hasKey = Boolean(settings.claudeKey);
-  const turns = claude ? claude.transcript() : [];
+  const turns = S.claude ? S.claude.transcript() : [];
   const parts = [`<h2>Claude analysis</h2>`];
-  if (!turns.length && claudeState.phase === 'idle') {
+  if (!turns.length && S.claudeState.phase === 'idle') {
     parts.push(`<div class="hint">${hasKey ? `Send a redacted summary of this trace to ${esc(modelLabel())} for a written root-cause analysis. You can ask follow-ups after.` : 'Add your Anthropic API key in settings to analyse here, or copy the prompt and paste it into claude.ai.'}</div>`);
   }
   turns.forEach((m, i) => {
     if (m.role === 'user') { if (i > 0) parts.push(`<div class="q">You: ${esc(m.content)}</div>`); }
     else parts.push(`<div class="answer">${mdToHtml(m.content)}</div>`);
   });
-  if (claudeState.phase === 'streaming') {
-    if (claudeState.pendingQ && turns.length) parts.push(`<div class="q">You: ${esc(claudeState.pendingQ)}</div>`);
-    parts.push(`<div class="answer">${claudeState.streaming ? mdToHtml(claudeState.streaming) : '<span class="hint">Claude is reading the evidence…</span>'}</div>`);
+  if (S.claudeState.phase === 'streaming') {
+    if (S.claudeState.pendingQ && turns.length) parts.push(`<div class="q">You: ${esc(S.claudeState.pendingQ)}</div>`);
+    parts.push(`<div class="answer">${S.claudeState.streaming ? mdToHtml(S.claudeState.streaming) : '<span class="hint">Claude is reading the evidence…</span>'}</div>`);
   }
-  if (claudeState.error) parts.push(`<div class="warn">⚠ ${esc(claudeState.error)}</div>`);
-  if (claudeState.consent) {
-    const c = compactEvidence(last.ev, last.rca, { redact: true, includeBodies: settings.claudeBodies });
+  if (S.claudeState.error) parts.push(`<div class="warn">⚠ ${esc(S.claudeState.error)}</div>`);
+  if (S.claudeState.consent) {
+    const c = compactEvidence(S.last.ev, S.last.rca, { redact: true, includeBodies: settings.claudeBodies });
     parts.push(`<div class="consent"><b>Send this trace to Claude?</b>
       <ul><li>About ${Math.round(c.chars / 1000)} KB of redacted evidence and the rule findings</li>
       <li>To api.anthropic.com, model ${esc(settings.claudeModel)}, billed to your key</li>
@@ -413,8 +451,8 @@ function renderClaude() {
       <label class="chk"><input type="checkbox" id="claudeDontAsk"> Don't ask again</label>
       <div class="row buttons"><button class="primary" id="claudeSend">Send</button><button id="claudeCancel">Cancel</button></div></div>`);
   }
-  const streaming = claudeState.phase === 'streaming';
-  if (!claudeState.consent) {
+  const streaming = S.claudeState.phase === 'streaming';
+  if (!S.claudeState.consent) {
     const btns = [];
     if (!turns.length) btns.push(`<button class="primary" id="claudeGo" ${!hasKey || streaming ? 'disabled' : ''}>Analyse with Claude</button>`);
     if (streaming) btns.push(`<button id="claudeStop">Stop</button>`);
@@ -422,7 +460,7 @@ function renderClaude() {
     parts.push(`<div class="row buttons" style="margin-top:8px">${btns.join('')}</div>`);
     if (turns.length && !streaming) parts.push(`<div class="followup"><input type="text" id="claudeQ" placeholder="Ask a follow-up about this trace"><button id="claudeAsk">Ask</button></div>`);
   }
-  if (claudeState.usage) parts.push(`<div class="meta-line">${esc(settings.claudeModel)} · ${claudeState.usage.input_tokens ?? '?'} in / ${claudeState.usage.output_tokens ?? '?'} out tokens</div>`);
+  if (S.claudeState.usage) parts.push(`<div class="meta-line">${esc(settings.claudeModel)} · ${S.claudeState.usage.input_tokens ?? '?'} in / ${S.claudeState.usage.output_tokens ?? '?'} out tokens</div>`);
   card.innerHTML = parts.join('');
 }
 
@@ -430,35 +468,38 @@ const modelLabel = () => (CLAUDE_MODELS.find(m => m.id === settings.claudeModel)
 
 function claudeStart() {
   if (!settings.claudeKey) { $('settings').classList.remove('hidden'); $('setKey').focus(); return; }
-  if (!settings.claudeConfirmed) { claudeState = { ...claudeState, consent: true, error: '' }; renderClaude(); return; }
+  if (!settings.claudeConfirmed) { S.claudeState = { ...S.claudeState, consent: true, error: '' }; renderClaude(); return; }
   claudeAsk(null);
 }
 
 async function claudeAsk(question) {
-  if (!last) return;
-  if (!claude) claude = new ClaudeSession({ ev: last.ev, rca: last.rca, settings });
-  claudeState = { ...claudeState, phase: 'streaming', streaming: '', error: '', consent: false, pendingQ: question || '' };
+  if (!S.last) return;
+  // The chat belongs to its session: a stream keeps writing there if the user switches tabs,
+  // and the card is only re-rendered while that session is on screen.
+  const sess = S;
+  if (!sess.claude) sess.claude = new ClaudeSession({ ev: sess.last.ev, rca: sess.last.rca, settings });
+  sess.claudeState = { ...sess.claudeState, phase: 'streaming', streaming: '', error: '', consent: false, pendingQ: question || '' };
   renderClaude();
   let raf = 0;
   try {
-    const res = await claude.ask(question, text => {
-      claudeState.streaming = text;
-      if (!raf) raf = requestAnimationFrame(() => { raf = 0; renderClaude(); });
+    const res = await sess.claude.ask(question, text => {
+      sess.claudeState.streaming = text;
+      if (sess === S && !raf) raf = requestAnimationFrame(() => { raf = 0; renderClaude(); });
     });
-    claudeState.usage = res.usage;
-    if (res.stopReason === 'max_tokens') claudeState.error = 'The answer hit the length limit; ask Claude to continue.';
+    sess.claudeState.usage = res.usage;
+    if (res.stopReason === 'max_tokens') sess.claudeState.error = 'The answer hit the length limit; ask Claude to continue.';
   } catch (e) {
-    claudeState.error = e?.name === 'AbortError' ? 'Stopped.' : String(e?.message || e);
+    sess.claudeState.error = e?.name === 'AbortError' ? 'Stopped.' : String(e?.message || e);
   } finally {
     cancelAnimationFrame(raf);
-    claudeState.phase = 'idle'; claudeState.streaming = ''; claudeState.pendingQ = '';
-    renderClaude();
+    sess.claudeState.phase = 'idle'; sess.claudeState.streaming = ''; sess.claudeState.pendingQ = '';
+    if (sess === S) renderClaude();
   }
 }
 
 async function claudePaste() {
-  if (!last) return;
-  const c = compactEvidence(last.ev, last.rca, { redact: true, includeBodies: settings.claudeBodies });
+  if (!S.last) return;
+  const c = compactEvidence(S.last.ev, S.last.rca, { redact: true, includeBodies: settings.claudeBodies });
   await navigator.clipboard.writeText(buildPastePrompt(c));
   progress(`Prompt copied (${Math.round(c.chars / 1000)} KB, redacted). Paste it into the new claude.ai chat.`);
   chrome.tabs.create({ url: 'https://claude.ai/new' });
@@ -467,9 +508,9 @@ async function claudePaste() {
 document.addEventListener('click', e => {
   const id = e.target?.id;
   if (id === 'claudeGo') claudeStart();
-  else if (id === 'claudeStop') claude?.stop();
+  else if (id === 'claudeStop') S.claude?.stop();
   else if (id === 'claudePaste') claudePaste();
-  else if (id === 'claudeCancel') { claudeState.consent = false; renderClaude(); }
+  else if (id === 'claudeCancel') { S.claudeState.consent = false; renderClaude(); }
   else if (id === 'claudeSend') {
     if ($('claudeDontAsk')?.checked) { settings.claudeConfirmed = true; $('setAsk').checked = false; chrome.storage.local.set({ settings }).catch(() => {}); }
     claudeAsk(null);
@@ -480,7 +521,7 @@ document.addEventListener('keydown', e => {
 });
 
 function findingsHtml(findings) {
-  const shown = findings.filter(f => sevFilter.has(f.severity));
+  const shown = findings.filter(f => S.sevFilter.has(f.severity));
   if (!findings.length) return '<div class="hint">No rule fired. The run looks clean, or the evidence was not readable with your access.</div>';
   return shown.map(f => `<div class="finding">
       <div class="ft"><span class="sev ${f.severity}">${f.severity}</span>${esc(f.title)}</div>
@@ -491,9 +532,10 @@ function findingsHtml(findings) {
 }
 
 // Chips that open the records a finding was raised from (same data-open handler as the timeline).
-const EV_LABEL = { ...KIND_LABEL, skill: 'Skill', acl: 'ACL', syslog: 'System log', http: 'HTTP call', flow: 'Flow', rca: 'Caller access', trigger: 'Trigger' };
+const EV_LABEL = { ...KIND_LABEL, skill: 'Skill', acl: 'ACL', syslog: 'System log', http: 'HTTP call', flow: 'Flow', rca: 'Caller access', trigger: 'Trigger',
+  mcpLog: 'MCP call', a2aHistory: 'External agent', genaiMetric: 'Guardrail metric', flowLog: 'Flow log', nluLog: 'NLU prediction', txn: 'Transaction', agentConfig: 'Agent config' };
 function evidenceLinks(f) {
-  const refs = (f.evidence || []).map(e => ({ id: e.id, table: evidenceTable(last?.ev, e.table), label: e.label || EV_LABEL[e.table] || 'Record' })).filter(e => e.table && e.id);
+  const refs = (f.evidence || []).map(e => ({ id: e.id, table: evidenceTable(S.last?.ev, e.table), label: e.label || EV_LABEL[e.table] || 'Record' })).filter(e => e.table && e.id);
   if (!refs.length) return '';
   const total = refs.reduce((m, e) => ((m[e.label] = (m[e.label] || 0) + 1), m), {});
   const seen = {};
@@ -520,17 +562,17 @@ const flatten = r => Object.fromEntries(Object.entries(r).filter(([, x]) => x !=
 // ---------------- export ----------------
 
 async function copyReport() {
-  if (!last) return;
-  const ev = redactEvidence(last.ev, { redact: settings.redact, includeBodies: settings.includeBodies });
-  let md = toMarkdown(ev, last.rca, { redact: settings.redact });
-  if (claude?.started) md += '\n\n## Claude analysis (' + settings.claudeModel + ')\n\n' + claude.transcript().map((m, i) => m.role === 'user' ? (i ? `**Q: ${m.content}**` : '') : m.content).filter(Boolean).join('\n\n');
+  if (!S.last) return;
+  const ev = redactEvidence(S.last.ev, { redact: settings.redact, includeBodies: settings.includeBodies });
+  let md = toMarkdown(ev, S.last.rca, { redact: settings.redact });
+  if (S.claude?.started) md += '\n\n## Claude analysis (' + settings.claudeModel + ')\n\n' + S.claude.transcript().map((m, i) => m.role === 'user' ? (i ? `**Q: ${m.content}**` : '') : m.content).filter(Boolean).join('\n\n');
   await navigator.clipboard.writeText(md);
   progress('Report copied to clipboard' + (settings.redact ? ' (redacted)' : ''));
 }
 function downloadJson() {
-  if (!last) return;
-  const ev = redactEvidence(last.ev, { redact: settings.redact, includeBodies: settings.includeBodies });
-  const blob = new Blob([JSON.stringify({ evidence: ev, rca: last.rca, claude: claude?.started ? { model: settings.claudeModel, transcript: claude.transcript() } : undefined }, null, 2)], { type: 'application/json' });
+  if (!S.last) return;
+  const ev = redactEvidence(S.last.ev, { redact: settings.redact, includeBodies: settings.includeBodies });
+  const blob = new Blob([JSON.stringify({ evidence: ev, rca: redactRca(S.last.rca, { redact: settings.redact }), claude: S.claude?.started ? { model: settings.claudeModel, transcript: S.claude.transcript() } : undefined }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `sn-ai-trace-${(ev.root?.sysId || 'run').slice(0, 8)}-${Date.now()}.json`;
@@ -547,13 +589,13 @@ document.addEventListener('click', e => {
   if (t.dataset.trace) { $('q').value = t.dataset.trace; traceInput(t.dataset.trace); }
   else if (t.dataset.open) {
     const [table, id] = t.dataset.open.split('|');
-    const url = recordUrl(new URL(tab.url).origin, table, id);
+    const url = recordUrl(S.origin, table, id);
     if (url) chrome.tabs.create({ url });
   } else if (t.dataset.sev) {
     const s = t.dataset.sev;
-    sevFilter.has(s) ? sevFilter.delete(s) : sevFilter.add(s);
+    S.sevFilter.has(s) ? S.sevFilter.delete(s) : S.sevFilter.add(s);
     t.classList.toggle('on');
-    $('findings').innerHTML = findingsHtml(last.rca.findings);
+    $('findings').innerHTML = findingsHtml(S.last.rca.findings);
   }
 });
 $('btnTrace').addEventListener('click', () => traceInput($('q').value));
@@ -577,7 +619,7 @@ async function takePending() {
   lastPendingAt = p.at;
   chrome.storage.session.remove('pendingTrace').catch(() => {});
   if (!(await refreshTab())) return;
-  if (busy) { progress('A trace is still running. Try again when it finishes.'); return; }
+  if (S.busy) { progress('A trace is still running. Try again when it finishes.'); return; }
   if (p.text) { $('q').value = p.text; traceInput(p.text); return; }
   tracePage([p.frameUrl, p.pageUrl].find(u => u && parseSnUrl(u).sysId) || p.pageUrl);
 }

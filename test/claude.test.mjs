@@ -22,6 +22,16 @@ test('compact evidence is redacted, small, and carries the rule findings', async
   assert.ok(withBodies.json.includes('[EMAIL]'));
 });
 
+test('rule findings that quote instance text are redacted before they reach Claude', async () => {
+  const { ev, rca } = await trace(IDS.skill);
+  // Findings quote log lines, replies and utterances; plant PII in one to prove the payload masks it.
+  const planted = { ...rca, findings: [...rca.findings, { id: 'X-TEST', severity: 'Info', category: 'gap', title: 'Reply mentions jane.tan@example.com', detail: 'The utterance was "call +65 9123 4567"', fix: '', evidence: [] }] };
+  const c = compactEvidence(ev, planted);
+  assert.ok(!c.json.includes('jane.tan@example.com'), 'email in a finding title must be redacted');
+  assert.ok(!c.json.includes('9123 4567'), 'phone in a finding detail must be redacted');
+  assert.ok(c.json.includes('[EMAIL]') && c.json.includes('X-TEST'));
+});
+
 test('plan evidence keeps syslog text and wraps everything as untrusted data', async () => {
   const { ev, rca } = await trace(IDS.plan);
   const c = compactEvidence(ev, rca);

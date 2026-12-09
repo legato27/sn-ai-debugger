@@ -155,6 +155,36 @@ test('conversation timeline merges VA transcript, agent messages, tools, LLM cal
   assert.match(md, /## Conversation timeline/);
 });
 
+test('deeper sources: m2m linkage, MCP, A2A, guardrail metrics, NLU, flow logs, agent config, transactions', async () => {
+  const ev = await new Collector(client(), { windowMinutes: 2 }).trace(IDS.plan);
+  // The task ↔ LLM-call m2m beats the time window: only the task's own call is linked.
+  const gsec = ev.sections.find(s => s.key === 'genaiLog');
+  assert.match(gsec.note, /sn_aia_gen_ai_m2m/);
+  assert.deepEqual(ev.norm.genaiLogs.map(g => g.id), [IDS.log1]);
+  assert.equal(ev.norm.mcp.length, 1);
+  assert.equal(ev.norm.a2a.length, 1);
+  assert.equal(ev.norm.metrics.length, 1);
+  assert.equal(ev.norm.nlu.length, 1);
+  assert.equal(ev.norm.flowLogs.length, 1);
+  assert.equal(ev.norm.txns.length, 1);
+  assert.equal(ev.norm.interactions.length, 1);
+  for (const key of ['interactionRel', 'observe', 'agentConfig', 'agentRoleCfg', 'genAiM2M'])
+    assert.ok(ev.sections.some(s => s.key === key), `missing section ${key}`);
+  const rca = runRules(ev, { now: NOW });
+  const got = ids(rca);
+  for (const want of ['MCP-ERR', 'A2A-ERR', 'GUARD-METRIC', 'NLU-LOWCONF', 'FLOWLOG-ERR', 'TXN-SLOW', 'AGENT-HIDDEN'])
+    assert.ok(got.includes(want), `expected ${want}, got ${got.join(', ')}`);
+  assert.equal(rca.rootCause.id, 'TOOL-INPUT-CASE', 'new sources must not displace the real root cause');
+  const who = ev.timeline.map(e => `${e.kind}|${e.who}`);
+  assert.ok(who.some(k => k.startsWith('tool|MCP:')), 'MCP call on the timeline');
+  assert.ok(who.some(k => k.startsWith('task|External agent:')), 'A2A handoff on the timeline');
+});
+
+test('short-retention sources warn when the trace window is past their retention', async () => {
+  const ev = await new Collector(client()).trace(IDS.skill);   // its logs are weeks old
+  assert.ok(ev.warnings.some(w => /flow log retention/.test(w)), ev.warnings.join(' | '));
+});
+
 test('tracing the conversation sys_id pulls the transcript and its plan', async () => {
   const ev = await new Collector(client()).trace(IDS.conv);
   assert.equal(ev.root.kind, 'conversation');

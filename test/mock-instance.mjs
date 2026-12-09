@@ -16,6 +16,8 @@ export const IDS = {
   secPlan: id(151), secTask: id(152), log6: id(57), log7: id(58), sys5: id(64), flowX: id(73),
   skillW: id(180), skillI: id(181), evid: id(182), erCase: id(183), log8: id(184), log9: id(185), log10: id(186), log11: id(187), log12: id(188), casePlan: id(189),
   inf1: id(210), inf2: id(211), infBg: id(212),
+  meta1: id(220), m2mGen1: id(221), mcp1: id(222), met1: id(223), a2a1: id(224), nlu1: id(225),
+  flog1: id(226), txn1: id(227), inter1: id(228), irr1: id(229), agentCfg1: id(230), roleCfg1: id(231), obs1: id(232),
 };
 
 // table -> { super, fields: { name: type | ['reference', target] | ['glide_list', target] } }
@@ -46,7 +48,7 @@ export const SCHEMA = {
   // Live chain for the token limit: log.prompt_config_id → prompt config.ai_config → ai config.max_tokens
   sys_generative_ai_config: { super: 'sys_metadata', fields: { name: 'string', max_tokens: 'integer' } },
   sys_generative_ai_prompt_config: { super: 'sys_metadata', fields: { ai_config: ['reference', 'sys_generative_ai_config'], order: 'integer' } },
-  sys_generative_ai_log: { super: 'sys_metadata', fields: { skill_config_id: ['reference', 'x_mock_ai_skill'], prompt_config_id: ['reference', 'sys_generative_ai_prompt_config'], prompt: 'string', response: 'string', status: 'string', error: 'string', error_code: 'string', source: 'string', model_name: 'string', prompt_token_count: 'integer', response_token_count: 'integer', output_metadata: 'string', feedback: 'string', metadata_table: 'string', metadata_document: 'string' } },
+  sys_generative_ai_log: { super: 'sys_metadata', fields: { skill_config_id: ['reference', 'x_mock_ai_skill'], prompt_config_id: ['reference', 'sys_generative_ai_prompt_config'], metadata: ['reference', 'sys_gen_ai_log_metadata'], prompt: 'string', response: 'string', status: 'string', error: 'string', error_code: 'string', source: 'string', model_name: 'string', prompt_token_count: 'integer', response_token_count: 'integer', output_metadata: 'string', feedback: 'string', metadata_table: 'string', metadata_document: 'string' } },
   // context_map is JSON: the session user, scope and the record or script being run. [V] live instance
   syslog: { super: 'sys_metadata', fields: { level: 'string', source: 'string', message: 'string', context_map: 'string' } },
   sys_outbound_http_log: { super: 'sys_metadata', fields: { url: 'string', response_status: 'integer' } },
@@ -62,6 +64,21 @@ export const SCHEMA = {
   // returns them as { link, value } unless sysparm_exclude_reference_link=true.
   sys_dictionary: { super: 'sys_metadata', fields: { name: 'string', element: 'string', internal_type: ['reference', 'sys_glide_object'], reference: ['reference', 'sys_db_object'], column_label: 'string' } },
   sys_script_include: { super: 'sys_metadata', fields: { name: 'string', active: 'boolean', api_name: 'string' } },
+  // Deeper sources (2026 research): task ↔ LLM-call join, MCP, guardrail metrics, A2A,
+  // interactions, NLU, Control Tower, flow logs, agent config, transactions.
+  sys_gen_ai_log_metadata: { super: 'sys_metadata', fields: { name: 'string' } },
+  sn_aia_gen_ai_m2m: { super: 'sys_metadata', fields: { execution_task: ['reference', 'sn_aia_execution_task'], gen_ai_log_metadata: ['reference', 'sys_gen_ai_log_metadata'] } },
+  sn_mcp_execution_logs: { super: 'sys_metadata', fields: { tool_name: 'string', mcp_server: 'string', status: 'string', error: 'string', request: 'string', response: 'string' } },
+  sys_generative_ai_metric: { super: 'sys_metadata', fields: { metric_name: 'string', value: 'string', gen_ai_log: ['reference', 'sys_generative_ai_log'] } },
+  sn_aia_external_agent_exec_history: { super: 'sys_metadata', fields: { execution_plan: ['reference', 'sn_aia_execution_plan'], name: 'string', state: 'string', error: 'string' } },
+  interaction: { super: 'sys_metadata', fields: { type: 'string', state: 'string', context: ['reference', 'sys_cs_conversation'] } },
+  interaction_related_record: { super: 'sys_metadata', fields: { interaction: ['reference', 'interaction'], document_table: 'string', document_id: 'string' } },
+  open_nlu_predict_log: { super: 'sys_metadata', fields: { utterance: 'string', predicted_intent: 'string', confidence: 'string' } },
+  sn_ai_observe_ai_session: { super: 'sys_metadata', fields: { name: 'string', total_tokens: 'string', cost: 'string', safety_score: 'string' } },
+  sys_flow_log: { super: 'sys_metadata', fields: { flow_context: ['reference', 'sys_flow_context'], level: 'string', message: 'string' } },
+  sn_aia_agent_config: { super: 'sys_metadata', fields: { agent: ['reference', 'sn_aia_agent'], available_in_va: 'boolean', discoverable: 'boolean' } },
+  sys_agent_access_role_configuration: { super: 'sys_metadata', fields: { agent: ['reference', 'sn_aia_agent'], role: ['reference', 'sys_user_role'] } },
+  syslog_transaction: { super: 'sys_metadata', fields: { url: 'string', response_time: 'string' } },
 };
 
 const T0 = '2026-10-29 02:00:00', T1 = '2026-10-29 02:01:30';
@@ -121,7 +138,7 @@ export function seed() {
   put('sys_generative_ai_config', [{ ...meta(IDS.pcfg), name: 'Article summary prompt v2', max_tokens: '400' }]);
   put('sys_generative_ai_prompt_config', [{ ...meta(id(171)), ai_config: IDS.pcfg, order: '100' }]);
   put('sys_generative_ai_log', [
-    { ...meta(IDS.log1, '2026-10-29 02:00:30'), skill_config_id: '', prompt: 'You are an travel advisor…', response: 'Eligible', status: 'success', error: '', source: 'AIAgent' },
+    { ...meta(IDS.log1, '2026-10-29 02:00:30'), skill_config_id: '', metadata: IDS.meta1, prompt: 'You are an travel advisor…', response: 'Eligible', status: 'success', error: '', source: 'AIAgent' },
     { ...meta(IDS.log2, '2026-10-28 09:00:00'), skill_config_id: IDS.skill, prompt: 'Summarise KB0010001 for jane.tan@example.com', response: '', status: 'error', error: 'com.glide.oneextend: OneExtendUtil.resolveModelConfig failed: no model config for capability', source: 'NowAssistSkill' },
     // Skill calls that "worked" but gave a poor answer: unfilled variables, truncation, empty grounding.
     { ...meta(IDS.log3, '2026-10-28 08:10:00'), skill_config_id: IDS.skill, prompt: 'Summarise the knowledge article below for an agent.\nTitle: {{kb_knowledge.short_description}}\nBody: {{ArticleFetcher.output}}', response: 'The article title was not provided, so I cannot summarise it.', status: 'success', error: '', source: 'NowAssistSkill', model_name: 'claude_small' },
@@ -195,6 +212,22 @@ export function seed() {
   D.sn_aia_execution_plan.push({ ...meta(IDS.stuckPlan, '2026-10-29 04:00:00'), number: 'AIAPLN0003001', objective: 'Summarise open P1 incidents', state: 'in_progress', agent: '', usecase: '', error_message: '', conversation: '' });
   for (let i = 0; i < 6; i++) D.sn_aia_execution_plan.push({ ...meta(id(140 + i), `2026-10-29 0${i}:10:00`, `2026-10-29 0${i}:11:00`), number: `AIAPLN000200${i}`, objective: 'Relocation check for INC0010001', state: 'complete', agent: IDS.agent2, usecase: '', error_message: '', conversation: '' });
   put('sys_security_acl_role', [{ ...meta(IDS.aclRole1), sys_security_acl: IDS.acl1, sys_user_role: IDS.roleHr }]);
+  // Deeper sources: the task's LLM call joined through the m2m, a failing MCP tool call, a
+  // triggered guardrail metric, a failed A2A handoff, the conversation's interaction, a
+  // low-confidence NLU prediction, a flow-step error, a hidden-agent config flag, a slow transaction.
+  put('sys_gen_ai_log_metadata', [{ ...meta(IDS.meta1, '2026-10-29 02:00:30'), name: 'Assess eligibility LLM call' }]);
+  put('sn_aia_gen_ai_m2m', [{ ...meta(IDS.m2mGen1, '2026-10-29 02:00:30'), execution_task: IDS.task1, gen_ai_log_metadata: IDS.meta1 }]);
+  put('sn_mcp_execution_logs', [{ ...meta(IDS.mcp1, '2026-10-29 02:00:35'), tool_name: 'get_incident', mcp_server: 'itsm-tools', status: 'error', error: 'MCP server returned -32602 Invalid params for tool "get_incident"', request: '{"number":"INC0010001"}', response: '' }]);
+  put('sys_generative_ai_metric', [{ ...meta(IDS.met1, '2026-10-29 02:00:31'), metric_name: 'prompt_injection', value: 'detected', gen_ai_log: IDS.log1 }]);
+  put('sn_aia_external_agent_exec_history', [{ ...meta(IDS.a2a1, '2026-10-29 02:00:42'), execution_plan: IDS.plan, name: 'Visa desk agent', state: 'failed', error: 'External agent endpoint returned 401 Unauthorized' }]);
+  put('interaction', [{ ...meta(IDS.inter1, '2026-10-29 01:59:50'), type: 'chat', state: 'closed_abandoned', context: IDS.conv }]);
+  put('interaction_related_record', [{ ...meta(IDS.irr1, '2026-10-29 02:00:05'), interaction: IDS.inter1, document_table: 'x_demo_travel_request', document_id: id(240) }]);
+  put('open_nlu_predict_log', [{ ...meta(IDS.nlu1, '2026-10-29 01:59:56'), utterance: 'Can EMP0001 travel to Atlantis?', predicted_intent: 'travel_request', confidence: '0.42' }]);
+  put('sn_ai_observe_ai_session', [{ ...meta(IDS.obs1, '2026-10-29 02:01:00'), name: 'Travel Assessment session', total_tokens: '5120', cost: '0.04', safety_score: '0.98' }]);
+  put('sys_flow_log', [{ ...meta(IDS.flog1, '2026-10-29 02:00:55'), flow_context: IDS.flow1, level: '2', message: 'Step 3 "Evaluate policy" failed: TypeError: Cannot read property "getValue" of null' }]);
+  put('sn_aia_agent_config', [{ ...meta(IDS.agentCfg1), agent: IDS.agent, available_in_va: 'false', discoverable: 'true' }]);
+  put('sys_agent_access_role_configuration', [{ ...meta(IDS.roleCfg1), agent: IDS.agent, role: IDS.roleItil }]);
+  put('syslog_transaction', [{ ...meta(IDS.txn1, '2026-10-29 02:00:48'), url: '/api/now/table/x_demo_travel_profile', response_time: '15200' }]);
   put('sys_store_app', [
     { ...meta(IDS.app1), scope: 'sn_aia', name: 'AI Agents', version: '8.0.16', active: 'true' },
     { ...meta(IDS.app2), scope: 'sn_generative_ai', name: 'Generative AI Controller', version: '14.0.1', active: 'true' },
