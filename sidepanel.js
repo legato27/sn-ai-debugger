@@ -6,6 +6,8 @@ import { runLogs, filterLogs, countByGroup, logsAsText, levelName, LOG_GROUPS, G
 import { toMarkdown, evidenceTable } from './lib/report.js';
 import { DEFAULT_SETTINGS, KIND_LABEL } from './lib/config.js';
 import { KIND_LABEL as TL_LABEL } from './lib/timeline.js';
+import { fmtDur } from './lib/waterfall.js';
+import { configSnapshot, diffSnapshots } from './lib/diff.js';
 import { availableActions, pageFillScript } from './lib/actions.js';
 import { CLAUDE_DEFAULTS, CLAUDE_MODELS, ClaudeSession, compactEvidence, buildPastePrompt, mdToHtml } from './lib/claude.js';
 
@@ -38,6 +40,19 @@ const newSession = () => ({
 });
 let S = newSession();         // the session shown in the panel
 let sKey = '';                // its host ('' = none yet)
+
+// Latest config snapshot per instance host, for the cross-instance diff ("works in dev, fails in
+// prod"). Kept in extension storage only; a snapshot never leaves the browser.
+const snapshots = new Map();  // host -> configSnapshot(ev)
+async function loadSnapshots() {
+  try { for (const [h, s] of Object.entries((await chrome.storage.local.get('snapshots')).snapshots || {})) snapshots.set(h, s); } catch (e) {}
+}
+function saveSnapshot(host, ev) {
+  const snap = configSnapshot(ev);
+  if (!host || !snap) return;
+  snapshots.set(host, snap);
+  chrome.storage.local.set({ snapshots: Object.fromEntries(snapshots) }).catch(() => {});
+}
 
 // Swap the panel to another instance's session and re-render what it had on screen.
 function switchSession(host) {
@@ -128,6 +143,7 @@ async function run(fn) {
     const rca = runRules(ev, { stuckMinutes: settings.stuckMinutes });
     sess.last = { ev, rca, logs: runLogs(ev.norm) };
     sess.origin = new URL(runTab.url).origin;
+    saveSnapshot(new URL(runTab.url).host, ev);
     sess.logQuery = '';
     sess.claude?.stop(); sess.claude = null; sess.actionView = null;
     sess.claudeState = { phase: 'idle', error: '', consent: false, streaming: '', pendingQ: '' };
@@ -215,6 +231,18 @@ function render(ev, rca) {
         ${e.error ? `<div class="tl-e">${esc(e.error)}</div>` : ''}</div>`).join('')}</div></section>`);
   }
 
+  const wf = ev.waterfall;
+  if (wf?.steps?.length) {
+    const left = s => Math.min(99, (s.offsetMs / Math.max(wf.totalMs, 1)) * 100);
+    const width = s => Math.max(0.8, (s.durMs / Math.max(wf.totalMs, 1)) * 100);
+    out.push(`<section class="card" id="sec-waterfall" data-jump="Waterfall ${wf.steps.length}"><h2>Latency waterfall (${fmtDur(wf.totalMs)} total)</h2>
+      <div class="hint">Each bar is a step's own timestamps. Gaps are stretches where nothing recorded was running${wf.gaps.length ? `; the biggest here is ${fmtDur(wf.gaps[0].ms)} after "${esc(wf.gaps[0].after)}"` : ''}.</div>
+      <div class="wf">${wf.steps.slice(0, 40).map(s => `<div class="wf-row">
+        <div class="wf-l" title="${esc(s.label)}">${s.ref ? `<a href="#" data-open="${esc(evidenceTable(ev, s.ref.table) || s.ref.table)}|${esc(s.ref.id)}">${esc(s.label)}</a>` : esc(s.label)}</div>
+        <div class="wf-track"><div class="wf-bar ${esc(s.kind)}${s.failed ? ' failed' : ''}" style="left:${left(s)}%;width:${width(s)}%"></div></div>
+        <div class="wf-d">${fmtDur(s.durMs)}</div></div>`).join('')}</div></section>`);
+  }
+
   out.push(runLogsCard(ev));
 
   const bg = ev.background;
@@ -244,9 +272,37 @@ function render(ev, rca) {
       <button data-trace="${esc(p.id)}">Trace</button></div>`).join('')}</section>`);
   }
 
+  if (ev.usage?.days?.length) {
+    const days = [...ev.usage.days].reverse();
+    const max = Math.max(1, ...days.map(d => d.count || 0), ...ev.usage.caps.map(c => c.value));
+    out.push(`<section class="card" id="sec-usage" data-jump="Usage"><h2>Assist usage (7 days)</h2>
+      <div class="hint">Daily ${esc(ev.usage.table)} counts.${ev.usage.caps.length ? ` Cap${ev.usage.caps.length > 1 ? 's' : ''}: ${ev.usage.caps.map(c => `${esc(c.name)} = ${c.value}`).join(', ')} — a capped feature stops silently when the day's budget is spent.` : ''}</div>
+      <div class="usage">${days.map(d => `<div class="u-col" title="${esc(d.date)}: ${d.count ?? '?'}">
+        <div class="u-bar${ev.usage.caps.some(c => (d.count ?? 0) >= c.value) ? ' over' : ''}" style="height:${Math.max(2, Math.round(((d.count || 0) / max) * 48))}px"></div>
+        <div class="u-n">${d.count ?? '?'}</div><div class="u-d">${esc(d.date.slice(5))}</div></div>`).join('')}</div></section>`);
+  }
+
   if (ev.plugins?.length) {
     out.push(`<section class="card"><h2>AI app versions</h2><table><tr><th>Scope</th><th>Version</th><th>Active</th></tr>
       ${ev.plugins.map(p => `<tr><td>${esc(p.scope)}</td><td>${esc(p.version)}</td><td>${p.active ? 'yes' : '<span class="warn">no</span>'}</td></tr>`).join('')}</table></section>`);
+  }
+
+  // Cross-instance config diff: this instance's latest snapshot against another instance's.
+  const mine = snapshots.get(sKey);
+  const others = [...snapshots.keys()].filter(h => h !== sKey && snapshots.get(h))
+    .sort((a, b) => String(snapshots.get(b).at || '').localeCompare(String(snapshots.get(a).at || '')));
+  if (ev.root && mine && others.length) {
+    const sel = others.includes(S.diffHost) ? S.diffHost : others[0];
+    const theirs = snapshots.get(sel);
+    const diffs = diffSnapshots(mine, theirs);
+    const cut = s => (String(s).length > 120 ? String(s).slice(0, 120) + '…' : String(s));
+    out.push(`<section class="card" id="sec-diff" data-jump="Diff ${diffs.length}"><h2>Config diff vs ${esc(sel)}</h2>
+      <div class="hint">This instance's latest trace against the latest on the other instance (release, plugin versions, AI properties, agents, tools, prompts, triggers). Trace the same agent or workflow on both for a like-for-like diff.${theirs.root?.name ? ` Other side traced: ${esc(theirs.root.name)} (${esc(theirs.at || '').slice(0, 16)}).` : ''}</div>
+      ${others.length > 1 ? `<select id="diffHost">${others.map(h => `<option value="${esc(h)}"${h === sel ? ' selected' : ''}>${esc(h)}</option>`).join('')}</select>` : ''}
+      ${diffs.length ? `<table><tr><th>Setting</th><th>${esc(sKey)}</th><th>${esc(sel)}</th></tr>
+        ${diffs.slice(0, 60).map(d => `<tr><td>${esc(d.path)}</td><td>${esc(cut(d.a))}</td><td>${esc(cut(d.b))}</td></tr>`).join('')}</table>
+        ${diffs.length > 60 ? `<div class="hint">…and ${diffs.length - 60} more differences.</div>` : ''}`
+        : '<div class="hint">No configuration differences between the two snapshots.</div>'}</section>`);
   }
 
   const secs = (ev.sections || []).filter(s => s.key !== 'plugins');
@@ -330,6 +386,11 @@ document.addEventListener('input', e => {
   if (e.target?.id !== 'logFilter') return;
   S.logQuery = e.target.value;
   renderLogRows();
+});
+document.addEventListener('change', e => {
+  if (e.target?.id !== 'diffHost' || !S.last) return;
+  S.diffHost = e.target.value;
+  render(S.last.ev, S.last.rca);
 });
 
 // ---------------- section jump bar ----------------
@@ -533,7 +594,7 @@ function findingsHtml(findings) {
 
 // Chips that open the records a finding was raised from (same data-open handler as the timeline).
 const EV_LABEL = { ...KIND_LABEL, skill: 'Skill', acl: 'ACL', syslog: 'System log', http: 'HTTP call', flow: 'Flow', rca: 'Caller access', trigger: 'Trigger',
-  mcpLog: 'MCP call', a2aHistory: 'External agent', genaiMetric: 'Guardrail metric', flowLog: 'Flow log', nluLog: 'NLU prediction', txn: 'Transaction', agentConfig: 'Agent config', oneExtendUsage: 'OneExtend usage' };
+  mcpLog: 'MCP call', a2aHistory: 'External agent', genaiMetric: 'Guardrail metric', flowLog: 'Flow log', nluLog: 'NLU prediction', txn: 'Transaction', agentConfig: 'Agent config', oneExtendUsage: 'OneExtend usage', searchEvent: 'Search event' };
 function evidenceLinks(f) {
   const refs = (f.evidence || []).map(e => ({ id: e.id, table: evidenceTable(S.last?.ev, e.table), label: e.label || EV_LABEL[e.table] || 'Record' })).filter(e => e.table && e.id);
   if (!refs.length) return '';
@@ -656,4 +717,4 @@ $('btnGrant').addEventListener('click', async () => {
 chrome.tabs.onActivated.addListener(() => refreshTab());
 chrome.tabs.onUpdated.addListener((id, info) => { if (info.url || info.status === 'complete') refreshTab(); });
 
-loadSettings().then(refreshTab).then(takePending);
+loadSettings().then(loadSnapshots).then(refreshTab).then(takePending);

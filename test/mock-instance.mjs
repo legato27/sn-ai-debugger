@@ -81,6 +81,8 @@ export const SCHEMA = {
   sys_agent_access_role_configuration: { super: 'sys_metadata', fields: { agent: ['reference', 'sn_aia_agent'], role: ['reference', 'sys_user_role'] } },
   syslog_transaction: { super: 'sys_metadata', fields: { url: 'string', response_time: 'string' } },
   sys_one_extend_usage: { super: 'sys_metadata', fields: { capability: 'string', provider: 'string', status: 'string', error: 'string' } },
+  sys_gen_ai_usage_log: { super: 'sys_metadata', fields: { source: 'string' } },
+  sys_search_event: { super: 'sys_metadata', fields: { search_term: 'string', result_count: 'integer', genius_result_displayed: 'boolean' } },
   // Discovered by name (nameLIKEguardian), not from config.js: a Now Assist Guardian detection log.
   sn_na_guardian_log: { super: 'sys_metadata', fields: { name: 'string', category: 'string', action: 'string', message: 'string' } },
 };
@@ -203,6 +205,7 @@ export function seed() {
     { ...meta(id(132)), name: 'sn_aia.kill_switch.max_fires_per_window', value: '5' },
     { ...meta(id(133)), name: 'sn_aia.kill_switch.window_size', value: '1440' },
     { ...meta(id(134)), name: 'com.glide.oneapi.fdih.async.quick.mode', value: 'true' },
+    { ...meta(id(135)), name: 'sn_hr.smartpriority_daily_assist_consumption_limit', value: '5' },
   ]);
   put('sn_aia_trigger_configuration', [{ ...meta(IDS.trig1), usecase: IDS.wf, name: 'Travel request created', active: 'false' }]);
   // Five runs of the same objective within an hour: a runaway trigger
@@ -232,6 +235,18 @@ export function seed() {
   put('sn_aia_agent_config', [{ ...meta(IDS.agentCfg1), agent: IDS.agent, available_in_va: 'false', discoverable: 'true' }]);
   put('sys_agent_access_role_configuration', [{ ...meta(IDS.roleCfg1), agent: IDS.agent, role: IDS.roleItil }]);
   put('syslog_transaction', [{ ...meta(IDS.txn1, '2026-10-29 02:00:48'), url: '/api/now/table/x_demo_travel_profile', response_time: '15200' }]);
+  // Assist usage: 6 executions "today" (NOW is 2026-10-29T03:00Z) — over the 5/day cap above.
+  put('sys_gen_ai_usage_log', [
+    ...[0, 1, 2, 3, 4, 5].map(i => ({ ...meta(id(250 + i), `2026-10-29 0${i % 3}:1${i}:00`), source: 'NowAssistSkill' })),
+    { ...meta(id(256), '2026-10-28 10:00:00'), source: 'NowAssistSkill' },
+    { ...meta(id(257), '2026-10-28 11:00:00'), source: 'AIAgent' },
+    { ...meta(id(258), '2026-10-27 09:00:00'), source: 'AIAgent' },
+  ]);
+  // AI Search during the run: the run's user found nothing; another user's search is background.
+  put('sys_search_event', [
+    { ...meta(id(260), '2026-10-29 02:00:00', '2026-10-29 02:00:00', 'travel.ai.user'), search_term: 'travel policy Atlantis', result_count: '0', genius_result_displayed: 'false' },
+    { ...meta(id(261), '2026-10-29 02:00:30', '2026-10-29 02:00:30', 'someone.else'), search_term: 'reset mfa', result_count: '5', genius_result_displayed: 'true' },
+  ]);
   // OneExtend usage: the routing step between the skill and the model, with its provider.
   put('sys_one_extend_usage', [{ ...meta(IDS.oneExt1, '2026-10-29 02:00:29'), capability: 'Generic Prompt', provider: 'Azure OpenAI', status: 'failed', error: 'Provider returned 401: invalid API key' }]);
   // A Guardian detection table found by name (nameLIKEguardian), as on a live instance.

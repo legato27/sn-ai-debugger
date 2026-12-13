@@ -17,7 +17,24 @@ The AI-agent troubleshooting guide names `sys_generative_ai_log` columns as the 
 
 - Guardian/guardrail detections (tables discovered by name, plus triggered `sys_generative_ai_metric` rows) are now first-class timeline events, so a run that AI Guardian blocked or terminated mid-plan no longer reads as an unexplained dead stop.
 
-62 rules, 78 Node tests.
+### Latency waterfall
+
+- Every run gets a **waterfall panel**: each task, tool execution, flow, MCP, A2A and LLM call as a time bar from its own timestamps, with failed steps in red, so "the agent is slow" has a 10-second answer. Also a table in the Markdown report.
+- Dead time — stretches where nothing recorded was running — is detected; a gap over 30 s mid-run raises **RUN-DEADTIME** naming the steps either side (a queued job, a supervised approval, a provider answering late).
+
+### Assist usage and daily caps
+
+- Daily `sys_gen_ai_usage_log` counts for the last 7 days as a mini bar chart, next to any `*consumption_limit*` properties. When today's count has reached a cap, **USAGE-CAP** fires: a capped feature stops silently when the day's budget is spent — the classic "worked this morning" ticket.
+
+### AI Search retrieval events
+
+- `sys_search_event` rows in the run window are collected; searches by the run's users land on the timeline with their result counts. A zero-result search raises **SEARCH-NORESULTS** — the retrieval half of a wrong or empty Now Assist answer, invisible on the generation side.
+
+### Cross-instance config diff
+
+- Each trace saves a compact config snapshot per instance (release, plugin versions, AI properties, agent instructions/tools/flags, prompt token limits, triggers — local extension storage only). Trace the same asset on a second instance and a **Config diff** card shows exactly what differs — the "works in dev, fails in prod" answer.
+
+65 rules, 83 Node tests.
 
 ## 0.6.0 — 2026-12-10
 

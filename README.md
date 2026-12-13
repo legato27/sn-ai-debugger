@@ -1,6 +1,6 @@
 # SN AI Debugger
 
-A Chrome side panel that finds out why a ServiceNow AI Agent run, agentic workflow, tool or Now Assist skill failed. You give it a record (or open one); it reads the configuration and logs around it through your own logged-in session, runs 53 deterministic rules, and shows the most likely root cause with a suggested fix.
+A Chrome side panel that finds out why a ServiceNow AI Agent run, agentic workflow, tool or Now Assist skill failed. You give it a record (or open one); it reads the configuration and logs around it through your own logged-in session, runs 65 deterministic rules, and shows the most likely root cause with a suggested fix.
 
 ![Side panel showing the most likely root cause and findings](docs/images/panel-root-cause.png)
 
@@ -12,7 +12,7 @@ A Chrome side panel that finds out why a ServiceNow AI Agent run, agentic workfl
 - **Starts from anything.** A plan, task, tool execution, agent, workflow, tool, skill, prompt, Gen AI log entry, Virtual Agent conversation, a record URL, a name, or the record open in the current tab.
 - **Shows what Otto did on a record.** On an incident, HR case or evidence record (workspace sub-records included), it lists every skill call made on it, such as Summarize and Refine, the nested calls a wrapper skill makes, and the agent runs about it.
 - **Finds the failures for you.** **Recent failures** lists failed or stuck agent runs and failed or user-rejected skill calls from the last 7 days, each with its reason, including runs the platform terminated for Security Violation or Execution Failed. Repeats are merged with a count.
-- **Ranks root causes.** 62 rules (tool input casing mismatches, empty tool results, ACL role gaps, broken script includes, supervised tools on unattended runs, LLM errors, unfilled prompt variables, answers cut off at the token limit, skill replies that ask for missing input instead of answering, stuck plans, overlapping agent descriptions, re-ask loops and more). A failed plan is treated as a symptom: the rule closest to the cause wins. Every finding links to the records it was raised from.
+- **Ranks root causes.** 65 rules (tool input casing mismatches, empty tool results, ACL role gaps, broken script includes, supervised tools on unattended runs, LLM errors, unfilled prompt variables, answers cut off at the token limit, skill replies that ask for missing input instead of answering, stuck plans, overlapping agent descriptions, re-ask loops and more). A failed plan is treated as a symptom: the rule closest to the cause wins. Every finding links to the records it was raised from.
 - **Gets the run's logs out fast.** A **Run logs** card lists every log line from the run at every level (error, warning, info, debug), oldest first, with level filters, a text filter, **Copy** for a ticket, and **Open in System Log** to continue in the platform list with the same filter.
 - **Easy to move around.** A jump bar in the header goes straight to the root cause, findings, timeline, logs or evidence. Right-click a ServiceNow page, a link or a selected sys_id to trace it, or press Alt+Shift+U. Flow executions open in Flow Designer's execution view.
 - **One session per instance.** Each instance (tab host) keeps its own trace, logs, filters and Claude chat; switching tabs switches sessions, and record links and stop scripts always target the instance the trace ran on.
@@ -76,12 +76,12 @@ See [SECURITY.md](SECURITY.md) for details and how to report a problem.
 
 ## Status
 
-Version 0.6.0. Tested against a mock ServiceNow instance, a mock Messages API and an in-memory Glide runtime (78 Node tests plus a Chromium end-to-end run). Checked read-only against one live instance (Australia patch 7): the table names the extension probes at run time all exist there (see [Architecture](docs/ARCHITECTURE.md#table-names)). Other releases may differ; issues and pull requests with real-instance findings are welcome.
+Version 0.6.0. Tested against a mock ServiceNow instance, a mock Messages API and an in-memory Glide runtime (83 Node tests plus a Chromium end-to-end run). Checked read-only against one live instance (Australia patch 7): the table names the extension probes at run time all exist there (see [Architecture](docs/ARCHITECTURE.md#table-names)). Other releases may differ; issues and pull requests with real-instance findings are welcome.
 
 ## Development
 
 ```bash
-npm test          # 78 Node tests: collectors, rules, skills, logs, redaction, timeline, Claude client, stop scripts, manifest
+npm test          # 83 Node tests: collectors, rules, skills, logs, redaction, timeline, Claude client, stop scripts, manifest
 ```
 
 End-to-end test (loads the extension in Chromium against a local mock instance; needs Playwright):
