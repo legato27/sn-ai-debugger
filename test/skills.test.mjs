@@ -50,6 +50,24 @@ test('skill trace: unfilled variables, truncation and flow quick mode, one findi
   assert.ok(ev.timeline.some(e => e.kind === 'llm' && /claude_small/.test(e.who)));
 });
 
+test('Gen AI log RCA columns: user_role on failed calls, slow calls become a grouped finding', async () => {
+  const ev = await new Collector(client()).trace(IDS.skill);
+  const rca = runRules(ev, { now: NOW });
+  // The failed call carries the role it ran with (the troubleshooting guide's first RCA column).
+  const g = byId(rca, 'GENAI-ERR')[0];
+  assert.match(g.detail, /Ran with role: sn_aia\.agent_user/);
+  // A successful call over the latency threshold is flagged, grouped per skill.
+  const slow = byId(rca, 'GENAI-SLOW');
+  assert.equal(slow.length, 1);
+  assert.match(slow[0].title, /Article Summarizer Demo.*1 of 4 LLM call/);
+  assert.match(slow[0].detail, /72 s/);
+  assert.deepEqual(slow[0].evidence, [{ table: 'genaiLog', id: IDS.log3 }]);
+  assert.ok(slow[0].severity !== 'Critical' && rca.rootCause.id !== 'GENAI-SLOW', 'latency must not displace real causes');
+  // The latency also lands on the timeline entry for that call.
+  const tl = ev.timeline.find(e => e.ref?.id === IDS.log3);
+  assert.equal(tl.durationMs, 72000);
+});
+
 test('quick mode is not reported for a plan with no skill involved', async () => {
   const ev = await new Collector(client()).trace(IDS.plan);
   assert.equal(byId(runRules(ev, { now: NOW }), 'SKILL-QUICKMODE').length, 0);

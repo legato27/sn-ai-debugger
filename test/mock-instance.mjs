@@ -18,6 +18,7 @@ export const IDS = {
   inf1: id(210), inf2: id(211), infBg: id(212),
   meta1: id(220), m2mGen1: id(221), mcp1: id(222), met1: id(223), a2a1: id(224), nlu1: id(225),
   flog1: id(226), txn1: id(227), inter1: id(228), irr1: id(229), agentCfg1: id(230), roleCfg1: id(231), obs1: id(232),
+  oneExt1: id(233), guard1: id(234),
 };
 
 // table -> { super, fields: { name: type | ['reference', target] | ['glide_list', target] } }
@@ -48,7 +49,7 @@ export const SCHEMA = {
   // Live chain for the token limit: log.prompt_config_id → prompt config.ai_config → ai config.max_tokens
   sys_generative_ai_config: { super: 'sys_metadata', fields: { name: 'string', max_tokens: 'integer' } },
   sys_generative_ai_prompt_config: { super: 'sys_metadata', fields: { ai_config: ['reference', 'sys_generative_ai_config'], order: 'integer' } },
-  sys_generative_ai_log: { super: 'sys_metadata', fields: { skill_config_id: ['reference', 'x_mock_ai_skill'], prompt_config_id: ['reference', 'sys_generative_ai_prompt_config'], metadata: ['reference', 'sys_gen_ai_log_metadata'], prompt: 'string', response: 'string', status: 'string', error: 'string', error_code: 'string', source: 'string', model_name: 'string', prompt_token_count: 'integer', response_token_count: 'integer', output_metadata: 'string', feedback: 'string', metadata_table: 'string', metadata_document: 'string' } },
+  sys_generative_ai_log: { super: 'sys_metadata', fields: { skill_config_id: ['reference', 'x_mock_ai_skill'], prompt_config_id: ['reference', 'sys_generative_ai_prompt_config'], metadata: ['reference', 'sys_gen_ai_log_metadata'], prompt: 'string', response: 'string', status: 'string', error: 'string', error_code: 'string', source: 'string', model_name: 'string', prompt_token_count: 'integer', response_token_count: 'integer', output_metadata: 'string', feedback: 'string', metadata_table: 'string', metadata_document: 'string', user_role: 'string', execution_time: 'string' } },
   // context_map is JSON: the session user, scope and the record or script being run. [V] live instance
   syslog: { super: 'sys_metadata', fields: { level: 'string', source: 'string', message: 'string', context_map: 'string' } },
   sys_outbound_http_log: { super: 'sys_metadata', fields: { url: 'string', response_status: 'integer' } },
@@ -79,6 +80,9 @@ export const SCHEMA = {
   sn_aia_agent_config: { super: 'sys_metadata', fields: { agent: ['reference', 'sn_aia_agent'], available_in_va: 'boolean', discoverable: 'boolean' } },
   sys_agent_access_role_configuration: { super: 'sys_metadata', fields: { agent: ['reference', 'sn_aia_agent'], role: ['reference', 'sys_user_role'] } },
   syslog_transaction: { super: 'sys_metadata', fields: { url: 'string', response_time: 'string' } },
+  sys_one_extend_usage: { super: 'sys_metadata', fields: { capability: 'string', provider: 'string', status: 'string', error: 'string' } },
+  // Discovered by name (nameLIKEguardian), not from config.js: a Now Assist Guardian detection log.
+  sn_na_guardian_log: { super: 'sys_metadata', fields: { name: 'string', category: 'string', action: 'string', message: 'string' } },
 };
 
 const T0 = '2026-10-29 02:00:00', T1 = '2026-10-29 02:01:30';
@@ -139,9 +143,9 @@ export function seed() {
   put('sys_generative_ai_prompt_config', [{ ...meta(id(171)), ai_config: IDS.pcfg, order: '100' }]);
   put('sys_generative_ai_log', [
     { ...meta(IDS.log1, '2026-10-29 02:00:30'), skill_config_id: '', metadata: IDS.meta1, prompt: 'You are an travel advisor…', response: 'Eligible', status: 'success', error: '', source: 'AIAgent' },
-    { ...meta(IDS.log2, '2026-10-28 09:00:00'), skill_config_id: IDS.skill, prompt: 'Summarise KB0010001 for jane.tan@example.com', response: '', status: 'error', error: 'com.glide.oneextend: OneExtendUtil.resolveModelConfig failed: no model config for capability', source: 'NowAssistSkill' },
-    // Skill calls that "worked" but gave a poor answer: unfilled variables, truncation, empty grounding.
-    { ...meta(IDS.log3, '2026-10-28 08:10:00'), skill_config_id: IDS.skill, prompt: 'Summarise the knowledge article below for an agent.\nTitle: {{kb_knowledge.short_description}}\nBody: {{ArticleFetcher.output}}', response: 'The article title was not provided, so I cannot summarise it.', status: 'success', error: '', source: 'NowAssistSkill', model_name: 'claude_small' },
+    { ...meta(IDS.log2, '2026-10-28 09:00:00'), skill_config_id: IDS.skill, prompt: 'Summarise KB0010001 for jane.tan@example.com', response: '', status: 'error', error: 'com.glide.oneextend: OneExtendUtil.resolveModelConfig failed: no model config for capability', source: 'NowAssistSkill', user_role: 'sn_aia.agent_user' },
+    // Skill calls that "worked" but gave a poor answer: unfilled variables, truncation, empty grounding, latency.
+    { ...meta(IDS.log3, '2026-10-28 08:10:00'), skill_config_id: IDS.skill, prompt: 'Summarise the knowledge article below for an agent.\nTitle: {{kb_knowledge.short_description}}\nBody: {{ArticleFetcher.output}}', response: 'The article title was not provided, so I cannot summarise it.', status: 'success', error: '', source: 'NowAssistSkill', model_name: 'claude_small', execution_time: '72000' },
     { ...meta(IDS.log4, '2026-10-28 08:20:00'), skill_config_id: IDS.skill, prompt_config_id: id(171), prompt: 'Summarise KB0010002 in five sections.\nTitle: VPN setup\nBody: Install the client, sign in, choose the gateway, test, troubleshoot.', response: '1. Install: download the client. 2. Sign in: use SSO. 3. Gateway: pick the nearest. 4. Test: open the intranet. 5. Troubleshoot: if the', status: 'success', error: '', source: 'NowAssistSkill', model_name: 'claude_small', prompt_token_count: '1210', response_token_count: '400', output_metadata: '{"finish_reason":"length","response_time_ms":1830}' },
     { ...meta(IDS.log6, '2026-10-28 08:40:00'), skill_config_id: '', prompt: 'x', response: '', status: 'failed', error: 'HTTP request cancelled', error_code: '200000', source: 'AIAgent' },
     { ...meta(IDS.log7, '2026-10-28 08:45:00'), skill_config_id: '', prompt: 'x', response: '', status: 'failed', error: 'HTTP request cancelled', error_code: '200000', source: 'AIAgent' },
@@ -228,6 +232,10 @@ export function seed() {
   put('sn_aia_agent_config', [{ ...meta(IDS.agentCfg1), agent: IDS.agent, available_in_va: 'false', discoverable: 'true' }]);
   put('sys_agent_access_role_configuration', [{ ...meta(IDS.roleCfg1), agent: IDS.agent, role: IDS.roleItil }]);
   put('syslog_transaction', [{ ...meta(IDS.txn1, '2026-10-29 02:00:48'), url: '/api/now/table/x_demo_travel_profile', response_time: '15200' }]);
+  // OneExtend usage: the routing step between the skill and the model, with its provider.
+  put('sys_one_extend_usage', [{ ...meta(IDS.oneExt1, '2026-10-29 02:00:29'), capability: 'Generic Prompt', provider: 'Azure OpenAI', status: 'failed', error: 'Provider returned 401: invalid API key' }]);
+  // A Guardian detection table found by name (nameLIKEguardian), as on a live instance.
+  put('sn_na_guardian_log', [{ ...meta(IDS.guard1, '2026-10-29 02:00:32'), name: 'Offensiveness — response blocked', category: 'offensiveness', action: 'block', message: 'Offensive content detected in the model response; the user saw a standard error message.' }]);
   put('sys_store_app', [
     { ...meta(IDS.app1), scope: 'sn_aia', name: 'AI Agents', version: '8.0.16', active: 'true' },
     { ...meta(IDS.app2), scope: 'sn_generative_ai', name: 'Generative AI Controller', version: '14.0.1', active: 'true' },

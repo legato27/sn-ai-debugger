@@ -100,6 +100,7 @@ kbd { font: 11px ui-monospace, monospace; background: var(--code); border: 1px s
 .tl.va-bot { border-left-color: var(--low); }
 .tl.tool, .tl.llm, .tl.task { border-left-color: var(--info); }
 .tl.error { border-left-color: var(--crit); }
+.tl.guard { border-left-color: var(--high); }
 .tl-h { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 12px; }
 .tl-t { font-family: ui-monospace, monospace; color: var(--muted); }
 .tl-k { font-weight: 600; }

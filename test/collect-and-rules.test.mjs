@@ -168,16 +168,26 @@ test('deeper sources: m2m linkage, MCP, A2A, guardrail metrics, NLU, flow logs, 
   assert.equal(ev.norm.flowLogs.length, 1);
   assert.equal(ev.norm.txns.length, 1);
   assert.equal(ev.norm.interactions.length, 1);
-  for (const key of ['interactionRel', 'observe', 'agentConfig', 'agentRoleCfg', 'genAiM2M'])
+  assert.equal(ev.norm.oneExtend.length, 1);
+  assert.equal(ev.norm.guard.length, 1, 'guardian table discovered by name and read');
+  for (const key of ['interactionRel', 'observe', 'agentConfig', 'agentRoleCfg', 'genAiM2M', 'oneExtend'])
     assert.ok(ev.sections.some(s => s.key === key), `missing section ${key}`);
   const rca = runRules(ev, { now: NOW });
   const got = ids(rca);
-  for (const want of ['MCP-ERR', 'A2A-ERR', 'GUARD-METRIC', 'NLU-LOWCONF', 'FLOWLOG-ERR', 'TXN-SLOW', 'AGENT-HIDDEN'])
+  for (const want of ['MCP-ERR', 'A2A-ERR', 'GUARD-METRIC', 'NLU-LOWCONF', 'FLOWLOG-ERR', 'TXN-SLOW', 'AGENT-HIDDEN', 'ONEEXTEND-ERR', 'GUARD'])
     assert.ok(got.includes(want), `expected ${want}, got ${got.join(', ')}`);
   assert.equal(rca.rootCause.id, 'TOOL-INPUT-CASE', 'new sources must not displace the real root cause');
+  const oe = rca.findings.find(f => f.id === 'ONEEXTEND-ERR');
+  assert.match(oe.title, /Generic Prompt.*Azure OpenAI/);
   const who = ev.timeline.map(e => `${e.kind}|${e.who}`);
   assert.ok(who.some(k => k.startsWith('tool|MCP:')), 'MCP call on the timeline');
   assert.ok(who.some(k => k.startsWith('task|External agent:')), 'A2A handoff on the timeline');
+  // AI Guardian on the timeline: the detection row and the triggered guardrail metric.
+  assert.ok(who.includes('guard|AI Guardian'), 'Guardian detection on the timeline');
+  assert.ok(who.includes('guard|Guardrail: prompt_injection'), 'triggered guardrail metric on the timeline');
+  const gd = ev.timeline.find(e => e.kind === 'guard' && e.who === 'AI Guardian');
+  assert.match(gd.content, /Offensiveness — response blocked/);
+  assert.equal(gd.ref.table, 'sn_na_guardian_log');
 });
 
 test('short-retention sources warn when the trace window is past their retention', async () => {

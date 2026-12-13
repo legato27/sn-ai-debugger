@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Gen AI log RCA columns
+
+The AI-agent troubleshooting guide names `sys_generative_ai_log` columns as the primary root-cause source; the trace now reads and acts on them:
+
+- **Role the call ran with.** `user_role` is shown on failed LLM calls, and an access-denied error gets a hint pointing at the role instead of a generic one.
+- **Latency.** Execution/response time (column or `output_metadata` fallback) appears as a duration on timeline LLM entries; successful calls over 45 s raise **GENAI-SLOW**, grouped per skill so 20 slow calls are one finding.
+
+### OneExtend usage
+
+- `sys_one_extend_usage` — every Gen AI capability invocation and which provider served it — is collected in the run window. A failed invocation raises **ONEEXTEND-ERR**: the routing step between the skill and the model, which fails every skill using that capability.
+
+### AI Guardian on the timeline
+
+- Guardian/guardrail detections (tables discovered by name, plus triggered `sys_generative_ai_metric` rows) are now first-class timeline events, so a run that AI Guardian blocked or terminated mid-plan no longer reads as an unexplained dead stop.
+
+62 rules, 78 Node tests.
+
 ## 0.6.0 — 2026-12-10
 
 ### Deeper sources

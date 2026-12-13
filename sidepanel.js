@@ -533,7 +533,7 @@ function findingsHtml(findings) {
 
 // Chips that open the records a finding was raised from (same data-open handler as the timeline).
 const EV_LABEL = { ...KIND_LABEL, skill: 'Skill', acl: 'ACL', syslog: 'System log', http: 'HTTP call', flow: 'Flow', rca: 'Caller access', trigger: 'Trigger',
-  mcpLog: 'MCP call', a2aHistory: 'External agent', genaiMetric: 'Guardrail metric', flowLog: 'Flow log', nluLog: 'NLU prediction', txn: 'Transaction', agentConfig: 'Agent config' };
+  mcpLog: 'MCP call', a2aHistory: 'External agent', genaiMetric: 'Guardrail metric', flowLog: 'Flow log', nluLog: 'NLU prediction', txn: 'Transaction', agentConfig: 'Agent config', oneExtendUsage: 'OneExtend usage' };
 function evidenceLinks(f) {
   const refs = (f.evidence || []).map(e => ({ id: e.id, table: evidenceTable(S.last?.ev, e.table), label: e.label || EV_LABEL[e.table] || 'Record' })).filter(e => e.table && e.id);
   if (!refs.length) return '';
